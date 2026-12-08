@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sentinel · Telemetry</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --line: #262b36; --text: #e6e8ee; --muted: #8b93a7;
+    --ok: #3fb68b; --warn: #e0a83a; --bad: #e5534b; --accent: #5b8def; --band: rgba(91,141,239,.12);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.45 "Segoe UI", system-ui, sans-serif; }
+  header { display: flex; align-items: center; gap: 16px; padding: 14px 22px; border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 16px; margin: 0; font-weight: 600; letter-spacing: .2px; }
+  .pill { padding: 2px 9px; border-radius: 999px; font-size: 11px; border: 1px solid var(--line); color: var(--muted); }
+  .pill.live { color: var(--ok); border-color: rgba(63,182,139,.4); }
+  .pill.down { color: var(--bad); border-color: rgba(229,83,75,.4); }
+  main { padding: 18px 22px; display: grid; gap: 16px; grid-template-columns: repeat(12, 1fr); }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; min-width: 0; }
+  .card h2 { margin: 0 0 10px; font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .6px; }
+  .kpis { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(6, 1fr); gap: 16px; }
+  .kpi .v { font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .kpi .l { color: var(--muted); font-size: 12px; }
+  .span-12 { grid-column: span 12; } .span-7 { grid-column: span 7; } .span-5 { grid-column: span 5; }
+  @media (max-width: 1100px) { .span-7, .span-5 { grid-column: span 12; } .kpis { grid-template-columns: repeat(3, 1fr); } }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; }
+  td.wrap { white-space: normal; word-break: break-word; color: var(--muted); font-family: Consolas, monospace; font-size: 12px; }
+  .badge { padding: 1px 7px; border-radius: 4px; font-size: 11px; font-weight: 600; }
+  .b-automated { background: rgba(229,83,75,.15); color: var(--bad); }
+  .b-organic { background: rgba(63,182,139,.15); color: var(--ok); }
+  .b-insufficient { background: rgba(139,147,167,.15); color: var(--muted); }
+  .b-tarpit { background: rgba(224,168,58,.15); color: var(--warn); }
+  .varbar { position: relative; width: 90px; height: 6px; background: var(--line); border-radius: 3px; display: inline-block; vertical-align: middle; margin-left: 6px; }
+  .varbar i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 3px; }
+  .varbar b { position: absolute; top: -3px; bottom: -3px; width: 1px; background: var(--muted); }
+  .feed { max-height: 360px; overflow: auto; font-family: Consolas, monospace; font-size: 12px; }
+  .feed div { padding: 3px 0; border-bottom: 1px solid var(--line); color: var(--muted); }
+  .feed .ev { color: var(--text); display: inline-block; min-width: 120px; }
+  .feed .ev.tarpit_enter, .feed .ev.session_start { color: var(--warn); }
+  .feed .ev.error, .feed .ev.drop { color: var(--bad); }
+  .scroll { max-height: 360px; overflow: auto; }
+  .empty { color: var(--muted); padding: 10px 0; }
+  .legend { display: flex; gap: 14px; color: var(--muted); font-size: 12px; margin-bottom: 6px; }
+  .legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; background: var(--c); }
+  svg text { fill: var(--muted); font-size: 10px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Sentinel</h1>
+  <span id="status" class="pill">connecting…</span>
+  <span id="listeners" class="pill"></span>
+  <span style="flex:1"></span>
+  <span class="pill">automated = mean 1.5–4.5 s and variance &lt; 0.25 over 5 pauses</span>
+</header>
+
+<main>
+  <section class="kpis">
+    <div class="card kpi"><div class="v" id="k-hosts">–</div><div class="l">Hosts seen</div></div>
+    <div class="card kpi"><div class="v" id="k-open">–</div><div class="l">Open connections</div></div>
+    <div class="card kpi"><div class="v" id="k-flagged">–</div><div class="l">Hosts in tarpit</div></div>
+    <div class="card kpi"><div class="v" id="k-active">–</div><div class="l">Active tarpit sessions</div></div>
+    <div class="card kpi"><div class="v" id="k-bytes">–</div><div class="l">Deception bytes served</div></div>
+    <div class="card kpi"><div class="v" id="k-held">–</div><div class="l">Scraper time held</div></div>
+  </section>
+
+  <section class="card span-12">
+    <h2>Last 60 minutes</h2>
+    <div class="legend"><span style="--c:var(--accent)">Connections</span><span style="--c:var(--warn)">Tarpit sessions</span></div>
+    <svg id="timeline" width="100%" height="140" preserveAspectRatio="none"></svg>
+  </section>
+
+  <section class="card span-7">
+    <h2>Hosts · cadence analysis</h2>
+    <div class="scroll"><table>
+      <thead><tr><th>IP</th><th title="Classification of the last 5 pauses. TARPIT stays on once a host is caught, even if being slowed down changes its timing.">Cadence now</th><th>Last 5 pauses</th><th>Mean</th><th>Variance</th><th>Conns</th><th>Bytes</th></tr></thead>
+      <tbody id="hosts"></tbody>
+    </table></div>
+  </section>
+
+  <section class="card span-5">
+    <h2>Event feed</h2>
+    <div class="feed" id="feed"></div>
+  </section>
+
+  <section class="card span-5">
+    <h2>Active tarpit sessions</h2>
+    <div class="scroll"><table>
+      <thead><tr><th>IP</th><th>Port</th><th>Responder</th><th>Held</th></tr></thead>
+      <tbody id="active"></tbody>
+    </table></div>
+  </section>
+
+  <section class="card span-7">
+    <h2>Finished sessions</h2>
+    <div class="scroll"><table>
+      <thead><tr><th>IP</th><th>Responder</th><th>Held</th><th>Sent</th><th>End</th><th>Commands</th></tr></thead>
+      <tbody id="recent"></tbody>
+    </table></div>
+  </section>
+</main>
+
+<script>
+// Everything below renders text that originated from remote clients (IPs,
+// typed commands). It is always escaped before insertion.
+const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const $ = id => document.getElementById(id);
+const fmtBytes = n => n < 1024 ? n + " B" : n < 1048576 ? (n/1024).toFixed(1) + " KB" : (n/1048576).toFixed(2) + " MB";
+const fmtDur = s => s < 60 ? s.toFixed(0) + "s" : s < 3600 ? (s/60).toFixed(1) + "m" : (s/3600).toFixed(1) + "h";
+const num = (v, d=3) => v == null ? "–" : Number(v).toFixed(d);
+const time = ts => esc(String(ts || "").slice(11, 19));
+
+function sparkline(deltas, th) {
+  // Dots for each pause on a 0–6 s scale with the automated band shaded.
+  const w = 110, h = 22, max = 6, x = i => 6 + i * 24, y = v => h - 3 - Math.min(v, max) / max * (h - 6);
+  const band = `<rect x="0" y="${y(th.mean_max)}" width="${w}" height="${y(th.mean_min) - y(th.mean_max)}" fill="var(--band)"/>`;
+  const pts = (deltas || []).map((v, i) => `${x(i)},${y(v)}`).join(" ");
+  const dots = (deltas || []).map((v, i) => `<circle cx="${x(i)}" cy="${y(v)}" r="2.5" fill="var(--accent)"><title>${num(v,2)} s</title></circle>`).join("");
+  return `<svg width="${w}" height="${h}">${band}<polyline points="${pts}" fill="none" stroke="var(--accent)" stroke-opacity=".5"/>${dots}</svg>`;
+}
+
+function varbar(v, max) {
+  if (v == null) return "–";
+  const scale = max * 4, pct = Math.min(v / scale, 1) * 100, col = v < max ? "var(--bad)" : "var(--ok)";
+  return `${num(v)}<span class="varbar"><i style="width:${pct}%;background:${col}"></i><b style="left:25%"></b></span>`;
+}
+
+function timeline(data) {
+  const svg = $("timeline"), W = svg.clientWidth || 800, H = 140, pad = 22;
+  const max = Math.max(1, ...data.map(d => Math.max(d.connections, d.tarpit)));
+  const bw = (W - pad) / data.length;
+  let out = `<line x1="${pad}" x2="${W}" y1="${H-16}" y2="${H-16}" stroke="var(--line)"/>`;
+  out += `<text x="0" y="12">${max}</text><text x="0" y="${H-18}">0</text>`;
+  data.forEach((d, i) => {
+    const x = pad + i * bw, hc = (d.connections / max) * (H - 30), ht = (d.tarpit / max) * (H - 30);
+    out += `<rect x="${x+1}" y="${H-16-hc}" width="${Math.max(bw/2-1,1)}" height="${hc}" fill="var(--accent)"><title>${d.connections} connections</title></rect>`;
+    out += `<rect x="${x+bw/2}" y="${H-16-ht}" width="${Math.max(bw/2-1,1)}" height="${ht}" fill="var(--warn)"><title>${d.tarpit} tarpit sessions</title></rect>`;
+    if (i % 10 === 0) out += `<text x="${x}" y="${H-3}">${new Date(d.minute*1000).toTimeString().slice(0,5)}</text>`;
+  });
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  svg.innerHTML = out;
+}
+
+function feedLine(e) {
+  const skip = new Set(["ts", "event"]);
+  const rest = Object.entries(e).filter(([k]) => !skip.has(k))
+    .map(([k, v]) => `${esc(k)}=${esc(typeof v === "object" ? JSON.stringify(v) : v)}`).join(" ");
+  return `<div>${time(e.ts)} <span class="ev ${esc(e.event)}">${esc(e.event)}</span> ${rest}</div>`;
+}
+
+function render(s) {
+  const t = s.totals, th = s.thresholds;
+  $("k-hosts").textContent = t.hosts;
+  $("k-open").textContent = t.open_connections;
+  $("k-flagged").textContent = t.tarpitted_hosts;
+  $("k-active").textContent = t.active_sessions;
+  $("k-bytes").textContent = fmtBytes(t.bytes_served);
+  $("k-held").textContent = fmtDur(t.seconds_held + s.active_sessions.reduce((a, x) => a + x.elapsed_s, 0));
+  $("listeners").textContent = s.listeners.length
+    ? "listening " + [...new Set(s.listeners.map(l => l.addr + ":" + l.port))].join(", ") : "no listener events yet";
+
+  timeline(s.timeline);
+
+  $("hosts").innerHTML = s.hosts.length ? s.hosts.map(h => `<tr>
+      <td>${esc(h.ip)}</td>
+      <td><span class="badge b-${esc(h.class)}">${esc(h.class)}</span>${h.tarpit ? ' <span class="badge b-tarpit">TARPIT</span>' : ""}</td>
+      <td>${sparkline(h.deltas, th)}</td>
+      <td>${h.mean == null ? "–" : num(h.mean, 2) + " s"}</td>
+      <td>${varbar(h.variance, th.variance_max)}</td>
+      <td>${h.connections}</td><td>${fmtBytes(h.bytes || 0)}</td></tr>`).join("")
+    : `<tr><td colspan="7" class="empty">No hosts yet.</td></tr>`;
+
+  $("active").innerHTML = s.active_sessions.length ? s.active_sessions.map(a => `<tr>
+      <td>${esc(a.ip)}</td><td>${esc(a.port)}</td><td>${esc(a.responder)}</td><td>${fmtDur(a.elapsed_s)}</td></tr>`).join("")
+    : `<tr><td colspan="4" class="empty">None.</td></tr>`;
+
+  $("recent").innerHTML = s.recent_sessions.length ? s.recent_sessions.map(r => `<tr>
+      <td>${esc(r.ip)}</td><td>${esc(r.responder)}</td><td>${fmtDur(r.duration_s || 0)}</td>
+      <td>${fmtBytes(r.bytes_out || 0)}</td><td>${esc(r.reason)}</td>
+      <td class="wrap">${esc((r.commands || []).join(" ; "))}</td></tr>`).join("")
+    : `<tr><td colspan="6" class="empty">None yet.</td></tr>`;
+
+  $("feed").innerHTML = s.feed.map(feedLine).join("");
+}
+
+async function tick() {
+  const st = $("status");
+  try {
+    const r = await fetch("/api/state", {cache: "no-store"});
+    render(await r.json());
+    st.textContent = "live"; st.className = "pill live";
+  } catch {
+    st.textContent = "dashboard offline"; st.className = "pill down";
+  }
+}
+tick(); setInterval(tick, 1000);
+</script>
+</body>
+</html>
